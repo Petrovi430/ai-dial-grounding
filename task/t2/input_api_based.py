@@ -9,7 +9,7 @@ from pydantic import SecretStr, Field
 from task._constants import DIAL_URL, API_KEY
 from task.user_client import UserClient
 
-#TODO:
+# TODO:
 # Before implementation open the `api_based_grounding.png` to see the flow of app
 
 QUERY_ANALYSIS_PROMPT = """You are a query analysis system that extracts search parameters from user questions about users.
@@ -78,12 +78,11 @@ class SearchRequests(BaseModel):
 
 
 llm_client = AzureChatOpenAI(
-    #TODO:
-    # temperature=0.0
-    # azure_deployment='gpt-4o'
-    # azure_endpoint=DIAL_URL
-    # api_key=SecretStr(API_KEY)
-    # api_version=""
+    temperature=0.0,
+    azure_deployment='gpt-4o',
+    azure_endpoint=DIAL_URL,
+    api_key=SecretStr(API_KEY),
+    api_version="2024-02-01"
 )
 
 user_client = UserClient()
@@ -91,43 +90,78 @@ user_client = UserClient()
 
 def retrieve_context(user_question: str) -> list[dict[str, Any]]:
     """Extract search parameters from user query and retrieve matching users."""
-    #TODO:
     # 1. Create PydanticOutputParser with `pydantic_object=SearchRequests` as `parser`
+    parser = PydanticOutputParser(pydantic_object=SearchRequests)
+
     # 2. Create messages array with:
     #       - SystemMessagePromptTemplate.from_template(template=QUERY_ANALYSIS_PROMPT)
     #       - HumanMessage(content=user_question)
+    messages = [
+        SystemMessagePromptTemplate.from_template(template=QUERY_ANALYSIS_PROMPT),
+        HumanMessage(content=user_question)
+    ]
+
     # 3. Generate `prompt`: `ChatPromptTemplate.from_messages(messages=messages).partial(format_instructions=parser.get_format_instructions())`
+    prompt = ChatPromptTemplate.from_messages(messages=messages).partial(
+        format_instructions=parser.get_format_instructions()
+    )
+
     # 4. Invoke it: `(prompt | llm_client | parser).invoke({})` as `search_requests: SearchRequests` (you are using LCEL)
+    search_requests: SearchRequests = (prompt | llm_client | parser).invoke({})
+
     # 5. If `search_requests` has `search_request_parameters`:
-    #       - create `requests_dict`
-    #       - iterate through `search_requests.search_request_parameters` and:
-    #           - add to `requests_dict` the `search_request.search_field.value` as key and `search_request.search_value` as value
-    #       - print `requests_dict`
-    #       - search users (**requests_dict) with `user_client`
-    #       - return users that you found
+    if search_requests.search_request_parameters:
+        # create `requests_dict`
+        requests_dict = {}
+        # iterate through `search_requests.search_request_parameters` and:
+        for search_request in search_requests.search_request_parameters:
+            # add to `requests_dict` the `search_request.search_field.value` as key and `search_request.search_value` as value
+            requests_dict[search_request.search_field.value] = search_request.search_value
+
+        # print `requests_dict`
+        print(requests_dict)
+
+        # search users (**requests_dict) with `user_client`
+        users = user_client.search_users(**requests_dict)
+
+        # return users that you found
+        return users
+
     # 6. Otherwise print 'No specific search parameters found!' and return empty array
-    raise NotImplementedError
+    print('No specific search parameters found!')
+    return []
 
 
 def augment_prompt(user_question: str, context: list[dict[str, Any]]) -> str:
     """Combine user query with retrieved context into a formatted prompt."""
-    #TODO:
     # 1. Prepare context from users JSONs in the same way as in `no_grounding.py` `join_context` method (collect as one string)
+    context_str = "\n\n".join([str(user) for user in context])
+
     # 2. Make augmentation: ` USER_PROMPT.format(context=context_str, query=user_question)`
+    augmented_prompt = USER_PROMPT.format(context=context_str, query=user_question)
+
     # 3. print augmented prompt
-    # 3. return augmented prompt
-    raise NotImplementedError
+    print(augmented_prompt)
+
+    # 4. return augmented prompt
+    return augmented_prompt
 
 
 def generate_answer(augmented_prompt: str) -> str:
     """Generate final answer using the augmented prompt."""
-    #TODO:
     # 1. Create messages array with:
     #       - SystemMessage(content=SYSTEM_PROMPT)
     #       - HumanMessage(content=augmented_prompt)
+    messages = [
+        SystemMessage(content=SYSTEM_PROMPT),
+        HumanMessage(content=augmented_prompt)
+    ]
+
     # 2. Generate response `llm_client.invoke(messages)`
+    response = llm_client.invoke(messages)
+
     # 3. Return response content
-    raise NotImplementedError
+    return response.content
 
 
 def main():
@@ -142,18 +176,25 @@ def main():
         if user_question:
             if user_question.lower() in ['quit', 'exit']:
                 break
-            #TODO:
+
             # 1. retrieve context
+            context = retrieve_context(user_question)
+
             # 2. if context is present:
-            #       - make augmentation
-            #       - generate answer with augmented prompt
+            if context:
+                # make augmentation
+                augmented_prompt = augment_prompt(user_question, context)
+
+                # generate answer with augmented prompt
+                answer = generate_answer(augmented_prompt)
+                print(f"\nAnswer: {answer}\n")
             # 3. Otherwise print `No relevant information found`
-    raise NotImplementedError
+            else:
+                print("No relevant information found\n")
 
 
 if __name__ == "__main__":
     main()
-
 
 # The problems with API based Grounding approach are:
 #   - We need a Pre-Step to figure out what field should be used for search (Takes time)

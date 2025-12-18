@@ -6,7 +6,7 @@ from pydantic import SecretStr
 from task._constants import DIAL_URL, API_KEY
 from task.user_client import UserClient
 
-#TODO:
+# TODO:
 # Before implementation open the `flow_diagram.png` to see the flow of app
 
 BATCH_SYSTEM_PROMPT = """You are a user search assistant. Your task is to find users from the provided list that match the search criteria.
@@ -56,12 +56,12 @@ class TokenTracker:
 
 
 llm_client = AzureChatOpenAI(
-    #TODO:
-    # temperature=0.0
-    # azure_deployment='gpt-4o'
-    # azure_endpoint=DIAL_URL
-    # api_key=SecretStr(API_KEY)
-    # api_version=""
+    # TODO:
+    temperature=0.0,
+    azure_deployment='gpt-4o',
+    azure_endpoint=DIAL_URL,
+    api_key=SecretStr(API_KEY),
+    api_version=""
 )
 
 token_tracker = TokenTracker()
@@ -79,16 +79,29 @@ def join_context(context: list[dict[str, Any]]) -> str:
 
 async def generate_response(system_prompt: str, user_message: str) -> str:
     print("Processing...")
-    #TODO:
     # 1. Create messages array with:
     #       - SystemMessage(content=system_prompt)
     #       - HumanMessage(content=user_message)
+    messages = [
+        SystemMessage(content=system_prompt),
+        HumanMessage(content=user_message)
+    ]
+
     # 2. Generate response (use `ainvoke`, don't forget to `await` the response)
+    response = await llm_client.ainvoke(messages)
+
     # 3. Get usage: response.response_metadata.get('token_usage', {}).get("total_tokens", 0)
+    total_tokens = response.response_metadata.get('token_usage', {}).get("total_tokens", 0)
+
     # 4. Add tokens to `token_tracker`
+    token_tracker.add_tokens(total_tokens)
+
     # 5. Print `response.content` and `total_tokens`
-    # 5. return `response.content`
-    raise NotImplementedError
+    print(f"Response: {response.content}")
+    print(f"Total tokens used: {total_tokens}")
+
+    # 6. return `response.content`
+    return response.content
 
 
 async def main():
@@ -99,29 +112,64 @@ async def main():
     if user_question:
         print("\n--- Searching user database ---")
 
-        #TODO:
         # 1. Get all users (use UserClient)
+        user_client = UserClient()
+        all_users = user_client.get_all_users()
+
         # 2. Split all users on batches (100 users in 1 batch). We need it since LLMs have its limited context window
+        batch_size = 100
+        user_batches = [all_users[i:i + batch_size] for i in range(0, len(all_users), batch_size)]
+        print(f"\nSplit {len(all_users)} users into {len(user_batches)} batches")
+
         # 3. Prepare tasks for async run of response generation for users batches:
         #       - create array tasks
         #       - iterate through `user_batches` and call `generate_response` with these params:
         #           - system_prompt=BATCH_SYSTEM_PROMPT
         #           - user_message=USER_PROMPT.format(context=join_context(user_batch), query=user_question)
+        tasks = []
+        for user_batch in user_batches:
+            task = generate_response(
+                system_prompt=BATCH_SYSTEM_PROMPT,
+                user_message=USER_PROMPT.format(context=join_context(user_batch), query=user_question)
+            )
+            tasks.append(task)
+
         # 4. Gather tasks: `await asyncio.gather(*tasks)`
+        print(f"\nProcessing {len(tasks)} batches in parallel...")
+        batch_results = await asyncio.gather(*tasks)
+
         # 5. Filter results on 'NO_MATCHES_FOUND' (see instructions for BATCH_SYSTEM_PROMPT)
-        # 5. If results after filtration are present:
+        relevant_results = [result for result in batch_results if "NO_MATCHES_FOUND" not in result]
+
+        # 6. If results after filtration are present:
         #       - combine filtered results `"\n\n".join(relevant_results)`
         #       - call `await generate_response` with such params:
         #           - system_prompt=FINAL_SYSTEM_PROMPT,
         #           - user_message=f"SEARCH RESULTS:\n{combined_results}\n\nORIGINAL QUERY: {user_question}"
-        # 6. Otherwise prin the info that `No users found matching`
-        # 7. In the end print info about usage, you will be impressed of how many tokens you have used. (imagine if we have 10k or 100k users 😅)
-    raise NotImplementedError
+        if relevant_results:
+            print(f"\n--- Found matches in {len(relevant_results)} batch(es) ---")
+            combined_results = "\n\n".join(relevant_results)
+
+            print("\n--- Generating final response ---")
+            final_response = await generate_response(
+                system_prompt=FINAL_SYSTEM_PROMPT,
+                user_message=f"SEARCH RESULTS:\n{combined_results}\n\nORIGINAL QUERY: {user_question}"
+            )
+            print(f"\n=== FINAL ANSWER ===\n{final_response}")
+        else:
+            # 7. Otherwise print the info that `No users found matching`
+            print(f"\nNo users found matching the query: '{user_question}'")
+
+        # 8. In the end print info about usage, you will be impressed of how many tokens you have used. (imagine if we have 10k or 100k users 😅)
+        summary = token_tracker.get_summary()
+        print(f"\n=== TOKEN USAGE SUMMARY ===")
+        print(f"Total tokens used: {summary['total_tokens']}")
+        print(f"Number of batches processed: {summary['batch_count']}")
+        print(f"Tokens per batch: {summary['batch_tokens']}")
 
 
 if __name__ == "__main__":
     asyncio.run(main())
-
 
 # The problems with No Grounding approach are:
 #   - If we load whole users as context in one request to LLM we will hit context window
